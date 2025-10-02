@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Activity,
   CheckCircle2,
@@ -8,6 +7,7 @@ import {
   Loader2,
   Mail,
   Search,
+  Trash2,
   Users,
 } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -34,7 +34,21 @@ import {
   getSubmissions,
   isAuthed,
   updateSubmissionStatus,
+  deleteSubmission,
 } from "@/lib/submissions";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import LatestLeadCard from "./components/LatestLeadCard";
+import UsersCard from "./components/UsersCard";
 
 type InquiryFilter = "all" | "service" | "consultation" | "general";
 type StatusFilter = "all" | "new" | "reviewed";
@@ -233,8 +247,28 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleDelete = async (submission: Submission) => {
+    if (updatingId) return;
+    setUpdatingId(submission.id);
+    try {
+      await deleteSubmission(submission.id);
+      queryClient.setQueryData<Submission[] | undefined>(
+        ["admin", "submissions"],
+        (current) =>
+          current ? current.filter((s) => s.id !== submission.id) : [],
+      );
+      toast.success("Submission deleted");
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Unable to delete submission.";
+      toast.error(message);
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
   return (
-    <section className="mx-auto flex w-full max-w-7xl flex-col gap-8">
+    <section className="mx-auto flex w-full max-w-6xl flex-col gap-10">
       <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900 md:text-3xl">
@@ -266,36 +300,6 @@ export default function AdminDashboard() {
         totalAdmins={adminUsers.length}
         loading={submissionsQuery.isLoading && submissions.length === 0}
       />
-
-      <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
-        <SubmissionsPanel
-          items={filteredSubmissions}
-          totalItems={sortedSubmissions.length}
-          onRefresh={() => submissionsQuery.refetch()}
-          loading={submissionsQuery.isLoading}
-          fetching={submissionsQuery.isFetching}
-          typeFilter={typeFilter}
-          onTypeFilterChange={setTypeFilter}
-          statusFilter={statusFilter}
-          onStatusFilterChange={setStatusFilter}
-          searchTerm={searchTerm}
-          onSearchChange={setSearchTerm}
-          onToggleReviewed={handleToggleReviewed}
-          updatingId={updatingId}
-        />
-
-        <aside className="space-y-6">
-          <LatestLeadCard
-            submission={latestSubmission}
-            loading={submissionsQuery.isLoading}
-          />
-          <UsersCard
-            users={adminUsers}
-            loading={adminUsersQuery.isLoading}
-            fetching={adminUsersQuery.isFetching}
-          />
-        </aside>
-      </div>
     </section>
   );
 }
@@ -322,12 +326,14 @@ function OverviewMetrics({
           : "No new inquiries this week",
       value: metrics.total.toLocaleString(),
       icon: Activity,
+      to: "/admin-rank/dashboard/recent",
     },
     {
       label: "Review rate",
       helper: `${metrics.reviewed} marked as reviewed`,
       value: `${reviewRate}%`,
       icon: CheckCircle2,
+      to: "/admin-rank/dashboard/recent?status=reviewed",
     },
     {
       label: "New today",
@@ -337,19 +343,23 @@ function OverviewMetrics({
           : "All submissions are reviewed",
       value: metrics.today.toLocaleString(),
       icon: Clock3,
+      to: "/admin-rank/dashboard/new-today",
     },
     {
       label: "Active admins",
       helper: `${totalAdmins} team member${totalAdmins === 1 ? "" : "s"}`,
       value: activeAdmins.toString(),
       icon: Users,
+      to: "/admin-rank/dashboard/active-admins",
     },
   ];
 
   return (
-    <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+    <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
       {cards.map((card) => (
-        <MetricCard key={card.label} {...card} loading={loading} />
+        <Link key={card.label} to={(card as any).to} className="block">
+          <MetricCard {...card} loading={loading} />
+        </Link>
       ))}
     </div>
   );
@@ -399,6 +409,7 @@ function SubmissionsPanel({
   searchTerm,
   onSearchChange,
   onToggleReviewed,
+  onDelete,
   updatingId,
 }: {
   items: Submission[];
@@ -413,6 +424,7 @@ function SubmissionsPanel({
   searchTerm: string;
   onSearchChange: (value: string) => void;
   onToggleReviewed: (submission: Submission) => void;
+  onDelete: (submission: Submission) => void;
   updatingId: number | null;
 }) {
   const showEmptyState = !loading && items.length === 0;
@@ -506,6 +518,7 @@ function SubmissionsPanel({
                       key={submission.id}
                       submission={submission}
                       onToggleReviewed={onToggleReviewed}
+                      onDelete={onDelete}
                       updating={updatingId === submission.id}
                     />
                   ))
@@ -522,10 +535,12 @@ function SubmissionsPanel({
 function SubmissionRow({
   submission,
   onToggleReviewed,
+  onDelete,
   updating,
 }: {
   submission: Submission;
   onToggleReviewed: (submission: Submission) => void;
+  onDelete: (submission: Submission) => void;
   updating: boolean;
 }) {
   const createdAt = new Date(submission.createdAt);
@@ -575,16 +590,40 @@ function SubmissionRow({
         <StatusBadge submission={submission} />
       </td>
       <td className="px-4 py-4 text-right">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => onToggleReviewed(submission)}
-          disabled={updating}
-        >
-          {updating && <Loader2 className="h-4 w-4 animate-spin" />}
-          Mark as {submission.reviewed ? "new" : "reviewed"}
-        </Button>
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onToggleReviewed(submission)}
+            disabled={updating}
+          >
+            {updating && <Loader2 className="h-4 w-4 animate-spin" />}
+            Mark as {submission.reviewed ? "new" : "reviewed"}
+          </Button>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button variant="destructive" size="sm" disabled={updating}>
+                <Trash2 className="h-4 w-4" /> Delete
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Delete this submission?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  This action cannot be undone. This will permanently remove the
+                  selected submission.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction onClick={() => onDelete(submission)}>
+                  Delete
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </div>
       </td>
     </tr>
   );
@@ -641,142 +680,6 @@ function FilterPill({
     >
       {label}
     </button>
-  );
-}
-
-function LatestLeadCard({
-  submission,
-  loading,
-}: {
-  submission: Submission | null;
-  loading: boolean;
-}) {
-  return (
-    <Card className="border-none bg-white shadow-sm">
-      <CardHeader>
-        <CardTitle>Latest lead</CardTitle>
-        <CardDescription>
-          {submission
-            ? "Most recent inbound inquiry."
-            : "New leads appear here."}
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        {loading ? (
-          <div className="flex items-center justify-center py-12 text-muted-foreground">
-            <Loader2 className="h-5 w-5 animate-spin" />
-          </div>
-        ) : submission ? (
-          <div className="space-y-4">
-            <div>
-              <p className="text-lg font-semibold text-slate-900">
-                {submission.name}
-              </p>
-              <p className="text-sm text-muted-foreground">
-                {submission.email}
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-              <Badge variant="secondary">{labelForType(submission)}</Badge>
-              {submission.service && (
-                <Badge variant="outline">
-                  {formatService(submission.service)}
-                </Badge>
-              )}
-            </div>
-            <Separator />
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              {submission.message}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {formatDistanceToNow(new Date(submission.createdAt), {
-                addSuffix: true,
-              })}
-            </p>
-          </div>
-        ) : (
-          <p className="py-8 text-sm text-muted-foreground">
-            You are all caught up. Invite prospects to reach out via the contact
-            page to see their messages here.
-          </p>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function UsersCard({
-  users,
-  loading,
-  fetching,
-}: {
-  users: AdminUser[];
-  loading: boolean;
-  fetching: boolean;
-}) {
-  return (
-    <Card className="border-none bg-white shadow-sm">
-      <CardHeader className="flex flex-row items-start justify-between">
-        <div>
-          <CardTitle>Admin team</CardTitle>
-          <CardDescription>
-            Accounts with access to this console.
-          </CardDescription>
-        </div>
-        {fetching && <Loader2 className="h-4 w-4 animate-spin text-primary" />}
-      </CardHeader>
-      <CardContent>
-        {loading ? (
-          <div className="flex items-center justify-center py-12 text-muted-foreground">
-            <Loader2 className="h-5 w-5 animate-spin" />
-          </div>
-        ) : users.length === 0 ? (
-          <p className="py-8 text-sm text-muted-foreground">
-            No admins found. Share the signup link to onboard your team.
-          </p>
-        ) : (
-          <ScrollArea className="max-h-[420px] pr-2">
-            <div className="space-y-4">
-              {users.map((user) => (
-                <UserRow key={user.id} user={user} />
-              ))}
-            </div>
-          </ScrollArea>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function UserRow({ user }: { user: AdminUser }) {
-  const lastLoginLabel = user.last_login
-    ? formatDistanceToNow(new Date(user.last_login), { addSuffix: true })
-    : "No activity recorded";
-
-  return (
-    <div className="rounded-lg border border-border bg-muted/30 p-4">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <p className="text-sm font-semibold text-slate-900">
-            {user.username}
-          </p>
-          <p className="text-xs text-muted-foreground">{user.email}</p>
-        </div>
-        <Badge
-          variant={user.is_active === false ? "outline" : "secondary"}
-          className={cn(
-            user.is_active === false
-              ? "border-amber-300 text-amber-600"
-              : "bg-emerald-100 text-emerald-700",
-          )}
-        >
-          {user.is_active === false ? "Inactive" : "Active"}
-        </Badge>
-      </div>
-      <p className="mt-3 text-xs text-muted-foreground">
-        Last login: {lastLoginLabel}
-      </p>
-    </div>
   );
 }
 
